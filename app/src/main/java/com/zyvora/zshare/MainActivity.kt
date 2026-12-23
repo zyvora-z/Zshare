@@ -62,13 +62,14 @@ class MainActivity : Activity() {
             }
             startActivityForResult(intent, picker)
         }
-        findViewById<Button>(R.id.sendButton).setOnClickListener { sendSelectedFile() }
-        findViewById<Button>(R.id.receiveButton).setOnClickListener { startReceiver() }
+        findViewById<Button>(R.id.sendButton).setOnClickListener { openFilePicker() }
+        findViewById<Button>(R.id.receiveButton).setOnClickListener { beginReceiveMode() }
         findViewById<Button>(R.id.wifiDirectButton).setOnClickListener { discoverPeers() }
         findViewById<Button>(R.id.hotspotButton).setOnClickListener { startLocalHotspot() }
 
         setupWifiDirect()
         startReceiver()
+        requestWifiPermissionIfNeeded()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -76,9 +77,10 @@ class MainActivity : Activity() {
         if (requestCode == picker && resultCode == RESULT_OK) {
             selectedUri = data?.data
             selectedUri?.let {
-                contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
                 selectedText.text = displayName(it)
-                status.text = "File selected"
+                status.text = "در حال جست‌وجوی دستگاه مقصد..."
+                discoverPeers()
             }
         }
     }
@@ -235,12 +237,41 @@ class MainActivity : Activity() {
         else @Suppress("DEPRECATION") registerReceiver(p2pReceiver, filter)
     }
 
-    private fun discoverPeers() {
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 701)
-            status.text = "Grant location permission, then search again"
-            return
+    private fun openFilePicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
         }
+        startActivityForResult(intent, picker)
+    }
+
+    private fun beginReceiveMode() {
+        startReceiver()
+        if (!hasWifiPermission()) { requestWifiPermissionIfNeeded(); return }
+        val activeChannel = channel ?: return
+        try {
+            wifiManager?.createGroup(activeChannel, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { runOnUiThread { status.text = "گوشی آماده دریافت است؛ گوشی دیگر را روی ارسال بگذار." } }
+                override fun onFailure(reason: Int) { runOnUiThread { status.text = "آماده‌سازی اتصال ناموفق بود: " + reason } }
+            })
+        } catch (e: SecurityException) { status.text = "مجوز Wi-Fi Direct لازم است." }
+    }
+
+    private fun hasWifiPermission(): Boolean = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestWifiPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 23 && !hasWifiPermission()) requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 701)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 701) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) status.text = "مجوز تأیید شد؛ ارسال یا دریافت را انتخاب کن."
+            else status.text = "برای پیدا کردن دستگاه‌های نزدیک باید مجوز مکان را بدهی."
+        }
+    }
+    private fun discoverPeers() {
+        if (!hasWifiPermission()) { requestWifiPermissionIfNeeded(); status.text = "مجوز دستگاه‌های نزدیک لازم است."; return }
         try {
             val activeChannel = channel ?: run {
                 status.text = "Wi-Fi Direct is unavailable"
