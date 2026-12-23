@@ -262,7 +262,8 @@ class MainActivity : Activity() {
             require(qr.scheme == "zshare" && qr.host == "connect") { "QR متعلق به ZYVORA Share نیست." }
             val ssid = qr.getQueryParameter("ssid") ?: error("SSID در QR نیست.")
             val pass = qr.getQueryParameter("password") ?: ""
-            val host = qr.getQueryParameter("ip") ?: "192.168.49.1"
+            // The QR's advertised IP can be stale or belong to another interface.
+            // Resolve the actual hotspot gateway from the Wi-Fi network after Android connects.
             val port = (qr.getQueryParameter("port") ?: PORT.toString()).toInt()
             token = qr.getQueryParameter("token") ?: error("توکن امنیتی موجود نیست.")
             if (Build.VERSION.SDK_INT < 29) { showStatus("اتصال خودکار QR به Android 10 یا جدیدتر نیاز دارد."); return }
@@ -282,13 +283,32 @@ class MainActivity : Activity() {
             val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             cm.requestNetwork(request, object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    showStatus("متصل شد؛ انتقال فایل شروع می‌شود.")
-                    sendFile(network, host, port)
+                    val gateway = resolveHotspotGateway(network)
+                    if (gateway.isNullOrBlank()) {
+                        sending = false
+                        showStatus("شبکه Wi-Fi وصل شد، اما آدرس گوشی دریافت‌کننده پیدا نشد. دریافت را دوباره فعال و QR تازه اسکن کن.")
+                        return
+                    }
+                    showStatus("اتصال محلی برقرار شد؛ انتقال فایل شروع می‌شود.")
+                    sendFile(network, gateway, port)
                 }
                 override fun onUnavailable() { sending = false; showStatus("اتصال انجام نشد؛ QR را دوباره اسکن کن.") }
             })
             showStatus("درخواست اتصال را در پنجره اندروید تأیید کن.")
         } catch (e: Exception) { showStatus("QR نامعتبر است: " + (e.message ?: "خطا")) }
+    }
+
+    private fun resolveHotspotGateway(network: Network): String? {
+        return try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val properties = cm.getLinkProperties(network) ?: return null
+            properties.routes.firstOrNull { route ->
+                route.isDefaultRoute && route.gateway is Inet4Address &&
+                    !route.gateway.isAnyLocalAddress && !route.gateway.isLoopbackAddress
+            }?.gateway?.hostAddress
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun sendFile(network: Network, host: String, port: Int) {
@@ -328,7 +348,8 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 sending = false
                 main.post { progress.isIndeterminate = false }
-                showStatus("ارسال ناموفق: " + (e.message ?: "خطای شبکه"))
+                val detail = e.message ?: "خطای شبکه"
+                showStatus(if (detail.contains("ENETUNREACH", true)) "مسیر اتصال به گوشی دریافت‌کننده برقرار نشد. دریافت‌کننده باید هات‌اسپات را دوباره فعال کند و QR جدید نمایش دهد." else "ارسال ناموفق: " + detail)
             }
         }
     }
