@@ -299,7 +299,10 @@ class MainActivity : Activity() {
             try {
                 val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
                 require(size in -1L..MAX_SIZE) { "حجم فایل مجاز نیست." }
+                if (size < 0L) main.post { progress.isIndeterminate = true }
                 network.socketFactory.createSocket().use { socket ->
+                    socket.tcpNoDelay = true
+                    socket.keepAlive = true
                     socket.connect(InetSocketAddress(host, port), 25000)
                     val out = DataOutputStream(socket.getOutputStream())
                     out.writeInt(MAGIC)
@@ -314,15 +317,17 @@ class MainActivity : Activity() {
                             if (count < 0) break
                             out.write(buffer, 0, count)
                             sent += count
+                            require(sent <= MAX_SIZE) { "حجم فایل از سقف مجاز بیشتر است." }
                             if (size > 0) main.post { progress.progress = (sent * 100 / size).toInt().coerceIn(0, 100) }
                         }
                     } ?: error("فایل قابل خواندن نیست.")
                     out.flush()
                 }
                 showStatus("ارسال کامل شد.")
-                main.post { progress.progress = 100 }
+                main.post { progress.isIndeterminate = false; progress.progress = 100 }
             } catch (e: Exception) {
                 sending = false
+                main.post { progress.isIndeterminate = false }
                 showStatus("ارسال ناموفق: " + (e.message ?: "خطای شبکه"))
             }
         }
@@ -355,27 +360,31 @@ class MainActivity : Activity() {
                 require(input.readUTF() == token && token.isNotBlank()) { "توکن نشست نامعتبر است." }
                 val name = safeName(input.readUTF())
                 val size = input.readLong()
-                require(size in 0L..MAX_SIZE) { "حجم فایل نامعتبر است." }
+                require(size in -1L..MAX_SIZE) { "حجم فایل نامعتبر است." }
                 val folder = File(getExternalFilesDir(null), "Received").apply { mkdirs() }
                 target = File(folder, uniqueName(folder, name))
                 target!!.outputStream().buffered().use { output ->
                     val buffer = ByteArray(65536)
                     var received = 0L
-                    while (received < size) {
-                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), size - received).toInt())
+                    while (size < 0L || received < size) {
+                        val wanted = if (size < 0L) buffer.size else minOf(buffer.size.toLong(), size - received).toInt()
+                        val count = input.read(buffer, 0, wanted)
                         if (count < 0) break
-                        output.write(buffer, 0, count)
                         received += count
-                        main.post { progress.progress = if (size == 0L) 100 else (received * 100 / size).toInt().coerceIn(0, 100) }
+                        require(received <= MAX_SIZE) { "حجم فایل از سقف مجاز بیشتر است." }
+                        output.write(buffer, 0, count)
+                        if (size > 0L) main.post { progress.progress = (received * 100 / size).toInt().coerceIn(0, 100) }
                     }
-                    require(received == size) { "انتقال ناقص بود." }
+                    require(size < 0L || received == size) { "انتقال ناقص بود." }
                 }
             }
             val file = target ?: error("فایل ذخیره نشد.")
             saveToDownloads(file)
+            main.post { progress.isIndeterminate = false; progress.progress = 100 }
             showStatus("دریافت کامل شد: " + file.name)
         } catch (e: Exception) {
             target?.delete()
+            main.post { progress.isIndeterminate = false }
             showStatus("دریافت ناموفق: " + (e.message ?: "خطا"))
         }
     }
