@@ -25,8 +25,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import com.google.zxing.integration.android.IntentIntegrator
 import java.io.*
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -61,11 +60,6 @@ class MainActivity : Activity() {
     private var receiving = false
     private var pendingQr = ""
     private var pendingAction = ""
-
-    private val scanner = registerForActivityResult(ScanContract()) { result ->
-        if (result.contents.isNullOrBlank()) showStatus("اسکن QR لغو شد.")
-        else connectFromQr(result.contents)
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,6 +118,12 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == IntentIntegrator.REQUEST_CODE) {
+            val scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+            if (scan?.contents != null) connectFromQr(scan.contents)
+            else showStatus("اسکن QR لغو شد.")
+            return
+        }
         if (requestCode == BT_REQUEST) {
             if (resultCode == RESULT_OK) {
                 val action = pendingAction
@@ -154,13 +154,12 @@ class MainActivity : Activity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), PERMISSION)
             return
         }
-        val options = ScanOptions().apply {
-            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+        IntentIntegrator(this).apply {
+            setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
             setPrompt("QR گوشی دریافت‌کننده را اسکن کن")
             setBeepEnabled(false)
             setOrientationLocked(true)
-        }
-        scanner.launch(options)
+        }.initiateScan()
     }
 
     private fun beginReceive() {
