@@ -1,5 +1,9 @@
 name: Android Debug APK
 
+concurrency:
+  group: zshare-android-build
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ "main" ]
@@ -37,10 +41,16 @@ jobs:
         with:
           gradle-version: "8.9"
       - name: Build debug APK
-        run: gradle assembleDebug
-      - name: Upload APK
+        run: gradle clean assembleDebug
+      - name: Label APK with exact build version
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "ZYVORA-Share-v0.4.2-${GITHUB_RUN_NUMBER}.apk"
+          printf "Version: 0.4.2\\nRun: %s\\nCommit: %s\\n" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" > BUILD_INFO.txt
+      - name: Upload uniquely named APK
         uses: actions/upload-artifact@v4
         with:
-          name: zshare-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ZYVORA-Share-v0.4.2-build-${{ github.run_number }}
+          path: |
+            ZYVORA-Share-v0.4.2-${GITHUB_RUN_NUMBER}.apk
+            BUILD_INFO.txt
           if-no-files-found: error
