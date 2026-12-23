@@ -182,7 +182,7 @@ class MainActivity : Activity() {
                     val (ssid, pass) = try {
                         if (Build.VERSION.SDK_INT >= 30) {
                             val config = reservation.softApConfiguration
-                            config.ssid to (config.passphrase ?: "")
+                            (config.ssid ?: "") to (config.passphrase ?: "")
                         } else {
                             @Suppress("DEPRECATION")
                             val config = reservation.wifiConfiguration
