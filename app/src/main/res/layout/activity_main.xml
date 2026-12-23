@@ -1,38 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#F4F7FC" android:fillViewport="true">
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingTop="22dp" android:paddingBottom="28dp">
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-<ImageView android:layout_width="48dp" android:layout_height="48dp" android:src="@drawable/zshare_logo" android:contentDescription="ZYVORA Share"/>
-<LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingStart="12dp">
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="ZYVORA" android:textColor="#1262E8" android:textSize="11sp" android:textStyle="bold" android:letterSpacing="0.14"/>
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Share" android:textColor="#14233D" android:textSize="23sp" android:textStyle="bold"/>
-</LinearLayout>
-<TextView android:layout_width="42dp" android:layout_height="42dp" android:gravity="center" android:text="⋮" android:textColor="#243B5C" android:textSize="26sp" android:background="@drawable/soft_circle"/>
-</LinearLayout>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:orientation="vertical" android:padding="22dp" android:background="@drawable/hero_card">
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="انتقال سریع، بدون اینترنت" android:textColor="#FFFFFF" android:textSize="21sp" android:textStyle="bold"/>
-<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="7dp" android:text="عکس، ویدیو، برنامه و هر نوع فایل را بین دستگاه‌ها جابه‌جا کن." android:textColor="#DCEAFF" android:textSize="13sp"/>
-<ImageView android:layout_width="match_parent" android:layout_height="118dp" android:layout_marginTop="8dp" android:src="@drawable/zshare_transfer" android:scaleType="fitCenter" android:contentDescription="انتقال بی‌سیم فایل"/>
-</LinearLayout>
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="25dp" android:text="شروع انتقال" android:textColor="#172844" android:textSize="18sp" android:textStyle="bold"/>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
-<Button android:id="@+id/sendButton" android:layout_width="0dp" android:layout_height="112dp" android:layout_weight="1" android:layout_marginEnd="7dp" android:background="@drawable/send_button" android:backgroundTint="@null" android:drawableTop="@android:drawable/ic_menu_upload" android:drawableTint="#FFFFFF" android:gravity="center" android:text="ارسال فایل" android:textAllCaps="false" android:textColor="#FFFFFF" android:textSize="16sp" android:textStyle="bold"/>
-<Button android:id="@+id/receiveButton" android:layout_width="0dp" android:layout_height="112dp" android:layout_weight="1" android:layout_marginStart="7dp" android:background="@drawable/receive_button" android:backgroundTint="@null" android:drawableTop="@android:drawable/ic_menu_save" android:drawableTint="#FFFFFF" android:gravity="center" android:text="دریافت فایل" android:textAllCaps="false" android:textColor="#FFFFFF" android:textSize="16sp" android:textStyle="bold"/>
-</LinearLayout>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:orientation="vertical" android:padding="17dp" android:background="@drawable/white_card">
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
-<View android:layout_width="9dp" android:layout_height="9dp" android:background="@drawable/status_dot"/>
-<TextView android:id="@+id/statusText" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="9dp" android:text="آماده اتصال" android:textColor="#243B5C" android:textSize="14sp" android:textStyle="bold"/>
-</LinearLayout>
-<TextView android:id="@+id/selectedFileText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:text="هنوز فایلی انتخاب نشده" android:textColor="#72819A" android:textSize="12sp"/>
-<ProgressBar android:id="@+id/progressBar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="7dp" android:layout_marginTop="14dp" android:max="100" android:progress="0" android:progressTint="#1769F5" android:progressBackgroundTint="#E5ECF7"/>
-<TextView android:id="@+id/peerText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="برای شروع، ارسال یا دریافت را انتخاب کن." android:textColor="#8996A9" android:textSize="11sp"/>
-</LinearLayout>
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:text="روش اتصال" android:textColor="#172844" android:textSize="16sp" android:textStyle="bold"/>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="9dp" android:orientation="horizontal">
-<Button android:id="@+id/wifiDirectButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:layout_marginEnd="5dp" android:background="@drawable/outline_button" android:backgroundTint="@null" android:text="Wi-Fi Direct" android:textAllCaps="false" android:textColor="#1769F5" android:textSize="12sp"/>
-<Button android:id="@+id/hotspotButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:layout_marginStart="5dp" android:background="@drawable/outline_button" android:backgroundTint="@null" android:text="Hotspot" android:textAllCaps="false" android:textColor="#1769F5" android:textSize="12sp"/>
-</LinearLayout>
-<EditText android:id="@+id/ipInput" android:layout_width="1dp" android:layout_height="1dp" android:visibility="gone" android:inputType="text"/>
-<Button android:id="@+id/selectButton" android:layout_width="1dp" android:layout_height="1dp" android:visibility="gone" android:text="Select"/>
-</LinearLayout></ScrollView>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+ android:layout_width="match_parent" android:layout_height="match_parent"
+ android:background="#F4F7FC" android:fillViewport="true">
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:orientation="vertical" android:gravity="center_horizontal" android:padding="24dp">
+  <ImageView android:layout_width="88dp" android:layout_height="88dp"
+   android:src="@drawable/zshare_logo" android:contentDescription="ZYVORA Share logo"
+   android:layout_marginTop="22dp"/>
+  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+   android:text="ZYVORA Share" android:textColor="#14233D" android:textSize="26sp"
+   android:textStyle="bold" android:layout_marginTop="12dp"/>
+  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+   android:text="انتقال مستقیم فایل بین دو گوشی" android:textColor="#71809A"
+   android:textSize="14sp" android:layout_marginTop="6dp"/>
+  <Button android:id="@+id/sendButton" android:layout_width="match_parent"
+   android:layout_height="64dp" android:layout_marginTop="34dp" android:text="ارسال"
+   android:textAllCaps="false" android:textSize="18sp" android:textStyle="bold"
+   android:backgroundTint="#1769F5"/>
+  <Button android:id="@+id/receiveButton" android:layout_width="match_parent"
+   android:layout_height="64dp" android:layout_marginTop="12dp" android:text="دریافت"
+   android:textAllCaps="false" android:textSize="18sp" android:textStyle="bold"
+   android:backgroundTint="#12A477"/>
+  <ImageView android:id="@+id/qrImage" android:layout_width="260dp"
+   android:layout_height="260dp" android:layout_marginTop="24dp" android:padding="10dp"
+   android:background="#FFFFFF" android:scaleType="fitCenter" android:visibility="gone"
+   android:contentDescription="کد QR اتصال"/>
+  <TextView android:id="@+id/qrHint" android:layout_width="match_parent"
+   android:layout_height="wrap_content" android:gravity="center" android:textColor="#34445F"
+   android:textSize="14sp" android:visibility="gone" android:layout_marginTop="12dp"/>
+  <TextView android:id="@+id/statusText" android:layout_width="match_parent"
+   android:layout_height="wrap_content" android:gravity="center" android:text="آماده اتصال"
+   android:textColor="#243B5C" android:textSize="14sp" android:layout_marginTop="24dp"/>
+  <TextView android:id="@+id/fileText" android:layout_width="match_parent"
+   android:layout_height="wrap_content" android:gravity="center" android:textColor="#71809A"
+   android:textSize="12sp" android:layout_marginTop="8dp"/>
+  <ProgressBar android:id="@+id/progressBar" style="?android:attr/progressBarStyleHorizontal"
+   android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="18dp"
+   android:max="100" android:progress="0" android:progressTint="#1769F5"/>
+ </LinearLayout>
+</ScrollView>
