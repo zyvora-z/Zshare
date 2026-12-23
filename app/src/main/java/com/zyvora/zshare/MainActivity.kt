@@ -2,6 +2,8 @@ package com.zyvora.zshare
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -34,6 +36,7 @@ class MainActivity : Activity() {
     private var wifiManager: WifiP2pManager? = null
     private var channel: WifiP2pManager.Channel? = null
     private var p2pReceiver: BroadcastReceiver? = null
+    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private lateinit var status: TextView
     private lateinit var selectedText: TextView
     private lateinit var ipInput: EditText
@@ -196,8 +199,21 @@ class MainActivity : Activity() {
                                 devices.joinToString("\n") { "${it.deviceName} — ${it.status}" }
                         }
                     }
-                    WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION ->
-                        status.text = "Wi-Fi Direct connection state changed. Start receiver and use the group-owner IP."
+                    WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
+                        val activeChannel = channel ?: return
+                        wifiManager?.requestConnectionInfo(activeChannel) { info ->
+                            if (info.groupFormed) {
+                                val ownerIp = info.groupOwnerAddress?.hostAddress
+                                runOnUiThread {
+                                    if (info.isGroupOwner) status.text = "Connected — this device is group owner; receiver is ready"
+                                    else {
+                                        if (ownerIp != null) ipInput.setText(ownerIp)
+                                        status.text = "Connected to group owner: " + (ownerIp ?: "IP unavailable")
+                                    }
+                                }
+                            } else runOnUiThread { status.text = "Wi-Fi Direct disconnected" }
+                        }
+                    }
                 }
             }
         }
@@ -210,6 +226,11 @@ class MainActivity : Activity() {
     }
 
     private fun discoverPeers() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 701)
+            status.text = "Grant location permission, then search again"
+            return
+        }
         try {
             val activeChannel = channel ?: run {
                 status.text = "Wi-Fi Direct is unavailable"
@@ -224,18 +245,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun connectToPeer(device: WifiP2pDevice) {
+        val activeChannel = channel ?: return
+        val config = WifiP2pConfig().apply { deviceAddress = device.deviceAddress }
+        try {
+            wifiManager?.connect(activeChannel, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { runOnUiThread { status.text = "Connecting to " + device.deviceName + "..." } }
+                override fun onFailure(reason: Int) { runOnUiThread { status.text = "Connection failed: " + reason } }
+            })
+        } catch (e: SecurityException) { status.text = "Wi-Fi permission required: " + e.message }
+    }
     private fun startLocalHotspot() {
         if (Build.VERSION.SDK_INT < 26) {
             toast("Local hotspot requires Android 8 or newer")
             return
         }
         val manager = getSystemService(Context.WIFI_SERVICE) as WifiManager
+        if (hotspotReservation != null) { toast("Hotspot already running"); return }
         try {
             manager.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    hotspotReservation = reservation
                     val config = reservation.wifiConfiguration
                     runOnUiThread {
-                        status.text = "Local hotspot started. SSID: ${config?.SSID ?: "See system Wi-Fi settings"}"
+                        status.text = "Hotspot SSID: " + (config?.SSID ?: "check Wi-Fi settings") + " | Password: " + (config?.preSharedKey ?: "check Wi-Fi settings") + " | Connect other device and enter its receiver IP."
                     }
                 }
                 override fun onFailed(reason: Int) {
@@ -252,6 +285,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         try { p2pReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         try { serverSocket?.close() } catch (_: Exception) {}
+        try { hotspotReservation?.close() } catch (_: Exception) {}
         executor.shutdownNow()
         super.onDestroy()
     }
