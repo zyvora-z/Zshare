@@ -3,475 +3,495 @@ package com.zyvora.zshare
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
+import android.content.*
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
-import android.net.wifi.p2p.WifiP2pConfig
-import android.net.wifi.p2p.WifiP2pDevice
-import android.net.wifi.p2p.WifiP2pManager
-import android.os.Build
-import android.os.Bundle
+import android.net.wifi.p2p.*
+import android.os.*
+import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.widget.Button
-import android.widget.EditText
-import android.widget.ProgressBar
-import android.widget.TextView
-import android.widget.Toast
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.File
-import java.net.ServerSocket
-import java.net.Socket
+import android.widget.*
+import androidx.core.content.FileProvider
+import java.io.*
+import java.net.*
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
-    private val port = 8988
-    private val picker = 501
-    private val permissionRequest = 701
-    private val executor = Executors.newCachedThreadPool()
+    companion object {
+        const val PORT = 8988
+        const val PICK = 501
+        const val PERMISSION = 701
+        const val MAGIC = 0x5A595652
+        const val MAX_SIZE = 8L * 1024 * 1024 * 1024
+    }
 
-    private var selectedUri: Uri? = null
-    private var serverSocket: ServerSocket? = null
-    private var wifiManager: WifiP2pManager? = null
+    private val pool = Executors.newCachedThreadPool()
+    private val handler = Handler(Looper.getMainLooper())
+    private val serverStarted = AtomicBoolean(false)
+    private var server: ServerSocket? = null
+    private var manager: WifiP2pManager? = null
     private var channel: WifiP2pManager.Channel? = null
-    private var p2pReceiver: BroadcastReceiver? = null
-    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
-
-    private var sendPending = false
-    private var receivePending = false
-    private var connectionRequested = false
-    private var transferStarted = false
+    private var receiver: BroadcastReceiver? = null
+    private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+    private var fileUri: Uri? = null
+    private var sendMode = false
+    private var receiveMode = false
+    private var connecting = false
+    private var sending = false
+    private var retries = 0
+    private var installAfterPermission: File? = null
 
     private lateinit var status: TextView
-    private lateinit var selectedText: TextView
+    private lateinit var selected: TextView
     private lateinit var ipInput: EditText
     private lateinit var progress: ProgressBar
-    private lateinit var peerText: TextView
+    private lateinit var peersText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-
         status = findViewById(R.id.statusText)
-        selectedText = findViewById(R.id.selectedFileText)
+        selected = findViewById(R.id.selectedFileText)
         ipInput = findViewById(R.id.ipInput)
         progress = findViewById(R.id.progressBar)
-        peerText = findViewById(R.id.peerText)
-
-        findViewById<Button>(R.id.sendButton).setOnClickListener { openFilePicker() }
-        findViewById<Button>(R.id.receiveButton).setOnClickListener { beginReceiveMode() }
-        findViewById<Button>(R.id.wifiDirectButton).setOnClickListener { discoverPeers() }
-        findViewById<Button>(R.id.hotspotButton).setOnClickListener { startLocalHotspot() }
-
-        setupWifiDirect()
-        startReceiver()
-        requestWifiPermissionIfNeeded()
+        peersText = findViewById(R.id.peerText)
+        findViewById<Button>(R.id.sendButton).setOnClickListener { chooseFile() }
+        findViewById<Button>(R.id.receiveButton).setOnClickListener { startReceiving() }
+        findViewById<Button>(R.id.wifiDirectButton).setOnClickListener {
+            if (sendMode) discover() else startReceiving()
+        }
+        findViewById<Button>(R.id.hotspotButton).setOnClickListener { hotspotAction() }
+        setupP2p()
+        startServer()
+        askPermission()
     }
 
-    private fun openFilePicker() {
+    private fun chooseFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        startActivityForResult(intent, picker)
+        startActivityForResult(intent, PICK)
     }
 
-    @Deprecated("Deprecated by Android; retained for compatibility with the current Activity-based project")
+    @Deprecated("Legacy result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == picker && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            selectedUri = uri
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {
-                // Some document providers do not offer persistable URI grants.
-            }
-            selectedText.text = displayName(uri)
-            progress.progress = 0
-            sendPending = true
-            connectionRequested = false
-            transferStarted = false
-            status.text = "در حال پیدا کردن گوشی مقصد..."
-            if (hasWifiPermission()) discoverPeers() else requestWifiPermissionIfNeeded()
-        }
+        if (requestCode != PICK || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        fileUri = uri
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        val name = fileName(uri)
+        selected.text = name
+        progress.progress = 0
+        sendMode = true
+        receiveMode = false
+        connecting = false
+        sending = false
+        discover()
     }
 
-    private fun displayName(uri: Uri): String {
-        var name = "received_file"
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) name = cursor.getString(0) ?: name
+    private fun fileName(uri: Uri): String {
+        var name = "shared_file"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) name = it.getString(0) ?: name
         }
-        return name
+        return File(name).name
     }
 
-    private fun setupWifiDirect() {
-        wifiManager = getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
-        channel = wifiManager?.initialize(this, mainLooper, null)
-        p2pReceiver = object : BroadcastReceiver() {
+    private fun setupP2p() {
+        manager = getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        channel = manager?.initialize(this, mainLooper) {
+            show("ارتباط Wi-Fi Direct قطع شد؛ دوباره تلاش کن.")
+            connecting = false
+        }
+        receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
                     WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
-                        val enabled = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1) == WifiP2pManager.WIFI_P2P_STATE_ENABLED
-                        runOnUiThread {
-                            if (!enabled) status.text = "وای‌فای گوشی را روشن کن."
-                        }
+                        val on = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1) == WifiP2pManager.WIFI_P2P_STATE_ENABLED
+                        if (!on) show("وای‌فای گوشی را روشن کن.")
                     }
-                    WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> requestPeerList()
-                    WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> requestConnectionInfo()
+                    WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> getPeers()
+                    WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> connectionInfo()
                 }
             }
         }
-
         val filter = IntentFilter().apply {
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(p2pReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(p2pReceiver, filter)
-        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(receiver, filter)
     }
 
-    private fun requestPeerList() {
-        val manager = wifiManager ?: return
-        val activeChannel = channel ?: return
+    private fun permitted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33)
+            checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+        else Build.VERSION.SDK_INT < 23 ||
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun askPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !permitted())
+            requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), PERMISSION)
+        else if (Build.VERSION.SDK_INT in 23..32 && !permitted())
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), PERMISSION)
+    }
+
+    private fun discover() {
+        if (!permitted()) { askPermission(); show("مجوز دستگاه‌های نزدیک را تأیید کن."); return }
+        val m = manager ?: return
+        val c = channel ?: return
+        retries = 0
+        connecting = false
+        sendMode = true
+        show("در حال جست‌وجوی گوشی مقصد...")
+        discoverAgain(m, c)
+    }
+
+    private fun discoverAgain(m: WifiP2pManager, c: WifiP2pManager.Channel) {
+        if (!sendMode || connecting || retries >= 12) return
+        retries++
         try {
-            manager.requestPeers(activeChannel) { peers ->
-                val devices = peers.deviceList.toList()
+            m.discoverPeers(c, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    handler.postDelayed({
+                        getPeers()
+                        if (sendMode && !connecting) discoverAgain(m, c)
+                    }, 1800)
+                }
+                override fun onFailure(reason: Int) {
+                    if (retries < 12) handler.postDelayed({ discoverAgain(m, c) }, 1800)
+                    else show("گوشی پیدا نشد؛ گوشی مقصد را روی دریافت بگذار.")
+                }
+            })
+        } catch (_: SecurityException) { show("مجوز Wi-Fi لازم است.") }
+    }
+
+    private fun getPeers() {
+        val m = manager ?: return
+        val c = channel ?: return
+        if (!permitted()) return
+        try {
+            m.requestPeers(c) { list ->
+                val devices = list.deviceList.toList().filter { it.status != WifiP2pDevice.UNAVAILABLE }
                 runOnUiThread {
-                    peerText.text = if (devices.isEmpty()) "گوشی آماده دریافت پیدا نشد" else
+                    peersText.text = if (devices.isEmpty()) "در انتظار گوشی مقصد..." else
                         devices.joinToString("\n") { it.deviceName.ifBlank { it.deviceAddress } }
                 }
-
-                if (!sendPending || connectionRequested || devices.isEmpty()) return@requestPeers
-
-                val candidates = devices.filter { it.status != WifiP2pDevice.UNAVAILABLE }
-                if (candidates.isEmpty()) return@requestPeers
-
-                if (candidates.size == 1) {
-                    connectionRequested = true
-                    connectToPeer(candidates.first())
-                } else {
-                    val labels = candidates.map { it.deviceName.ifBlank { it.deviceAddress } }.toTypedArray()
-                    runOnUiThread {
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("انتخاب گوشی مقصد")
-                            .setItems(labels) { _, index ->
-                                connectionRequested = true
-                                connectToPeer(candidates[index])
-                            }
-                            .setNegativeButton("لغو") { _, _ ->
-                                sendPending = false
-                                connectionRequested = false
-                            }
-                            .show()
-                    }
+                if (!sendMode || connecting || devices.isEmpty()) return@requestPeers
+                if (devices.size == 1) {
+                    connecting = true
+                    connect(devices[0])
+                } else runOnUiThread {
+                    AlertDialog.Builder(this).setTitle("انتخاب گوشی مقصد")
+                        .setItems(devices.map { it.deviceName.ifBlank { it.deviceAddress } }.toTypedArray()) { _, i ->
+                            connecting = true
+                            connect(devices[i])
+                        }.setNegativeButton("لغو") { _, _ -> sendMode = false }.show()
                 }
             }
-        } catch (e: SecurityException) {
-            runOnUiThread { status.text = "مجوز Wi-Fi لازم است: ${e.message}" }
-        }
+        } catch (_: SecurityException) { show("مجوز Wi-Fi لازم است.") }
     }
 
-    private fun requestConnectionInfo() {
-        val manager = wifiManager ?: return
-        val activeChannel = channel ?: return
+    private fun connect(device: WifiP2pDevice) {
+        val m = manager ?: return
+        val c = channel ?: return
         try {
-            manager.requestConnectionInfo(activeChannel) { info ->
-                if (!info.groupFormed) {
-                    runOnUiThread { status.text = if (receivePending) "در انتظار اتصال گوشی فرستنده..." else "اتصال برقرار نیست" }
-                    return@requestConnectionInfo
+            m.connect(c, WifiP2pConfig().apply {
+                deviceAddress = device.deviceAddress
+                groupOwnerIntent = 0
+            }, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { show("در حال اتصال به " + device.deviceName + "...") }
+                override fun onFailure(reason: Int) {
+                    connecting = false
+                    show("اتصال ناموفق بود (" + reason + ").")
                 }
+            })
+        } catch (_: SecurityException) { connecting = false; show("مجوز Wi-Fi لازم است.") }
+    }
 
-                val ownerIp = info.groupOwnerAddress?.hostAddress
+    private fun connectionInfo() {
+        val m = manager ?: return
+        val c = channel ?: return
+        if (!permitted()) return
+        try {
+            m.requestConnectionInfo(c) { info ->
+                if (!info.groupFormed) return@requestConnectionInfo
+                val host = info.groupOwnerAddress?.hostAddress ?: return@requestConnectionInfo
                 if (info.isGroupOwner) {
-                    runOnUiThread {
-                        status.text = "اتصال آماده است؛ منتظر فایل..."
-                        peerText.text = "این گوشی میزبان اتصال است."
-                    }
-                } else if (ownerIp != null) {
-                    runOnUiThread {
-                        ipInput.setText(ownerIp)
-                        status.text = "گوشی پیدا شد؛ در حال اتصال برای انتقال..."
-                    }
-                    if (sendPending && !transferStarted) {
-                        transferStarted = true
-                        sendSelectedFile(ownerIp)
-                    }
+                    receiveMode = true
+                    show("اتصال برقرار شد؛ آماده دریافت فایل.")
+                } else if (sendMode && !sending) {
+                    sending = true
+                    show("اتصال برقرار شد؛ انتقال شروع شد.")
+                    sendFile(host)
                 }
             }
-        } catch (e: SecurityException) {
-            runOnUiThread { status.text = "مجوز Wi-Fi لازم است: ${e.message}" }
-        }
+        } catch (_: SecurityException) { show("مجوز Wi-Fi لازم است.") }
     }
 
-    private fun beginReceiveMode() {
-        receivePending = true
-        sendPending = false
-        startReceiver()
-        if (!hasWifiPermission()) {
-            requestWifiPermissionIfNeeded()
-            return
-        }
-        val manager = wifiManager ?: return
-        val activeChannel = channel ?: return
-        status.text = "در حال آماده‌سازی دریافت..."
+    private fun startReceiving() {
+        receiveMode = true
+        sendMode = false
+        connecting = false
+        startServer()
+        if (!permitted()) { askPermission(); return }
+        val m = manager ?: return
+        val c = channel ?: return
+        show("در حال آماده‌سازی دریافت...")
         try {
-            manager.createGroup(activeChannel, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    runOnUiThread { status.text = "آماده دریافت؛ گوشی فرستنده می‌تواند ارسال را بزند." }
-                }
+            m.createGroup(c, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { show("آماده دریافت؛ در گوشی دیگر ارسال را بزن.") }
                 override fun onFailure(reason: Int) {
-                    // A group may already exist from a previous connection; check it before reporting failure.
-                    manager.requestConnectionInfo(activeChannel) { info ->
-                        runOnUiThread {
-                            status.text = if (info.groupFormed && info.isGroupOwner)
-                                "آماده دریافت؛ گوشی فرستنده را متصل کن."
-                            else "ایجاد اتصال ناموفق بود ($reason). وای‌فای را خاموش و روشن کن."
-                        }
+                    m.requestConnectionInfo(c) { info ->
+                        show(if (info.groupFormed && info.isGroupOwner) "گروه آماده است؛ منتظر فایل..." else "ساخت اتصال ناموفق بود (" + reason + ").")
                     }
                 }
             })
-        } catch (e: SecurityException) {
-            status.text = "برای Wi-Fi Direct مجوز لازم است."
-        }
+        } catch (_: SecurityException) { show("مجوز Wi-Fi لازم است.") }
     }
 
-    private fun discoverPeers() {
-        if (!hasWifiPermission()) {
-            requestWifiPermissionIfNeeded()
-            status.text = "برای پیدا کردن گوشی‌های نزدیک، مجوز را تأیید کن."
-            return
-        }
-        val manager = wifiManager ?: return
-        val activeChannel = channel ?: return
-        try {
-            manager.discoverPeers(activeChannel, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    runOnUiThread { status.text = "در حال جست‌وجوی گوشی‌های نزدیک..." }
-                    requestPeerList()
-                }
-                override fun onFailure(reason: Int) {
-                    runOnUiThread { status.text = "جست‌وجوی Wi-Fi Direct ناموفق بود ($reason)." }
-                }
-            })
-        } catch (e: SecurityException) {
-            status.text = "مجوز Wi-Fi لازم است: ${e.message}"
-        }
-    }
-
-    private fun connectToPeer(device: WifiP2pDevice) {
-        val manager = wifiManager ?: return
-        val activeChannel = channel ?: return
-        val config = WifiP2pConfig().apply {
-            deviceAddress = device.deviceAddress
-            groupOwnerIntent = 0
-        }
-        try {
-            manager.connect(activeChannel, config, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    runOnUiThread { status.text = "در حال اتصال به ${device.deviceName}..." }
-                }
-                override fun onFailure(reason: Int) {
-                    connectionRequested = false
-                    runOnUiThread { status.text = "اتصال ناموفق بود ($reason). گوشی مقصد را روی دریافت بگذار." }
-                }
-            })
-        } catch (e: SecurityException) {
-            connectionRequested = false
-            runOnUiThread { status.text = "مجوز Wi-Fi لازم است: ${e.message}" }
-        }
-    }
-
-    private fun sendSelectedFile(hostOverride: String? = null) {
-        val uri = selectedUri ?: return
-        val host = hostOverride ?: ipInput.text.toString().trim()
-        if (host.isBlank()) {
-            transferStarted = false
-            status.text = "گوشی مقصد پیدا نشد؛ گوشی مقابل را روی دریافت بگذار."
-            return
-        }
-
-        executor.execute {
-            var socket: Socket? = null
+    private fun sendFile(host: String) {
+        val uri = fileUri ?: run { sending = false; return }
+        pool.execute {
             try {
-                val name = displayName(uri)
+                val name = fileName(uri)
                 val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-                socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 15000)
-                DataOutputStream(socket.getOutputStream()).use { output ->
-                    output.writeUTF(name)
-                    output.writeLong(size)
-                    val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("فایل قابل خواندن نیست")
-                    input.use {
-                        val buffer = ByteArray(64 * 1024)
-                        var sent = 0L
-                        while (true) {
-                            val count = it.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            sent += count
-                            if (size > 0) {
-                                val percent = ((sent * 100) / size).toInt().coerceIn(0, 100)
-                                runOnUiThread { progress.progress = percent }
+                Socket().use { socket ->
+                    socket.tcpNoDelay = true
+                    socket.connect(InetSocketAddress(host, PORT), 20000)
+                    DataOutputStream(socket.getOutputStream()).use { out ->
+                        out.writeInt(MAGIC)
+                        out.writeUTF(name)
+                        out.writeLong(size)
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            val buffer = ByteArray(65536)
+                            var sent = 0L
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                out.write(buffer, 0, n)
+                                sent += n
+                                if (size > 0) runOnUiThread { progress.progress = (sent * 100 / size).toInt().coerceIn(0, 100) }
                             }
-                        }
+                            out.flush()
+                        } ?: error("فایل قابل خواندن نیست")
                     }
-                    output.flush()
                 }
-                runOnUiThread {
-                    status.text = "ارسال فایل کامل شد."
-                    progress.progress = 100
-                }
+                show("ارسال کامل شد: " + name)
+                runOnUiThread { progress.progress = 100 }
             } catch (e: Exception) {
-                transferStarted = false
-                runOnUiThread { status.text = "ارسال ناموفق بود: ${e.message}" }
-            } finally {
-                try { socket?.close() } catch (_: Exception) {}
+                sending = false
+                show("ارسال ناموفق بود: " + (e.message ?: "خطای شبکه"))
             }
         }
     }
 
-    private fun startReceiver() {
-        if (serverSocket != null) return
-        executor.execute {
+    private fun startServer() {
+        if (!serverStarted.compareAndSet(false, true)) return
+        pool.execute {
             try {
-                val listening = ServerSocket(port)
-                serverSocket = listening
-                runOnUiThread { status.text = "سرویس دریافت آماده است." }
+                val listening = ServerSocket(PORT)
+                server = listening
+                show("سرویس دریافت آماده است.")
                 while (!listening.isClosed) {
                     val client = listening.accept()
-                    executor.execute { receiveFile(client) }
+                    pool.execute { receiveFile(client) }
                 }
             } catch (e: Exception) {
-                if (serverSocket?.isClosed != true) {
-                    runOnUiThread { status.text = "سرویس دریافت متوقف شد: ${e.message}" }
-                }
-            }
+                if (!isFinishing) show("سرویس دریافت متوقف شد: " + (e.message ?: "خطا"))
+            } finally { serverStarted.set(false) }
         }
     }
 
     private fun receiveFile(socket: Socket) {
+        var target: File? = null
         try {
             socket.use { client ->
+                client.soTimeout = 120000
                 val input = DataInputStream(client.getInputStream())
-                val name = File(input.readUTF()).name.ifBlank { "received_file" }
+                require(input.readInt() == MAGIC) { "فرمت انتقال ناشناخته است" }
+                val name = safeName(input.readUTF())
                 val size = input.readLong()
-                val folder = getExternalFilesDir("Downloads") ?: filesDir
-                if (!folder.exists()) folder.mkdirs()
-                val outputFile = File(folder, uniqueFileName(folder, name))
+                require(size in -1L..MAX_SIZE) { "حجم فایل غیرمجاز است" }
+                val folder = File(filesDir, "received").apply { mkdirs() }
+                target = File(folder, uniqueName(folder, name))
                 var received = 0L
-                outputFile.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        received += count
-                        if (size > 0) {
-                            val percent = ((received * 100) / size).toInt().coerceIn(0, 100)
-                            runOnUiThread { progress.progress = percent }
-                        }
+                target!!.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(65536)
+                    while (size < 0 || received < size) {
+                        val wanted = if (size > 0) minOf(buffer.size.toLong(), size - received).toInt() else buffer.size
+                        val n = input.read(buffer, 0, wanted)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        received += n
+                        if (size > 0) runOnUiThread { progress.progress = (received * 100 / size).toInt().coerceIn(0, 100) }
                     }
                 }
-                runOnUiThread {
-                    status.text = "دریافت کامل شد: ${outputFile.name}"
-                    toast("فایل در پوشه اختصاصی Zshare ذخیره شد.")
-                }
+                if (size >= 0) require(received == size) { "انتقال ناقص بود" }
             }
+            val file = target ?: error("فایل ذخیره نشد")
+            copyToDownloads(file)
+            show("دریافت کامل شد: " + file.name)
+            if (file.extension.equals("apk", true)) runOnUiThread {
+                AlertDialog.Builder(this).setTitle("برنامه دریافت شد")
+                    .setMessage(file.name + "\nبرای نصب باید تأیید اندروید را انجام بدهی.")
+                    .setPositiveButton("نصب برنامه") { _, _ -> installApk(file) }
+                    .setNegativeButton("بعداً", null).show()
+            } else runOnUiThread { toast("فایل در Downloads/ZYVORA Share ذخیره شد.") }
         } catch (e: Exception) {
-            runOnUiThread { status.text = "دریافت ناموفق بود: ${e.message}" }
+            target?.delete()
+            show("دریافت ناموفق بود: " + (e.message ?: "خطای انتقال"))
         }
     }
 
-    private fun uniqueFileName(folder: File, original: String): String {
-        if (!File(folder, original).exists()) return original
-        val base = original.substringBeforeLast('.', original)
-        val extension = original.substringAfterLast('.', "")
-        var index = 1
-        while (true) {
-            val candidate = if (extension.isBlank()) "${base}_${index}" else "${base}_${index}.${extension}"
-            if (!File(folder, candidate).exists()) return candidate
-            index++
+    private fun copyToDownloads(file: File) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime(file))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/ZYVORA Share")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
+        val uri = contentResolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return
+        try {
+            contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            contentResolver.update(uri, done, null, null)
+        } catch (e: Exception) { contentResolver.delete(uri, null, null); throw e }
     }
 
-    private fun hasWifiPermission(): Boolean {
-        return Build.VERSION.SDK_INT < 23 ||
-            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private fun mime(file: File): String = when (file.extension.lowercase()) {
+        "apk" -> "application/vnd.android.package-archive"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "mp4" -> "video/mp4"
+        "mp3" -> "audio/mpeg"
+        "pdf" -> "application/pdf"
+        else -> "application/octet-stream"
     }
 
-    private fun requestWifiPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 23 && !hasWifiPermission()) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), permissionRequest)
-        }
-    }
-
-    @Deprecated("Deprecated by Android")
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == permissionRequest) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                status.text = "مجوز تأیید شد."
-                when {
-                    receivePending -> beginReceiveMode()
-                    sendPending -> discoverPeers()
-                }
-            } else {
-                status.text = "برای جست‌وجوی دستگاه‌های نزدیک باید مجوز مکان را بدهی."
-            }
-        }
-    }
-
-    private fun startLocalHotspot() {
-        if (Build.VERSION.SDK_INT < 26) {
-            toast("هات‌اسپات محلی به اندروید ۸ یا جدیدتر نیاز دارد.")
-            return
-        }
-        val manager = getSystemService(Context.WIFI_SERVICE) as WifiManager
-        if (hotspotReservation != null) {
-            toast("هات‌اسپات از قبل روشن است.")
+    private fun installApk(file: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            installAfterPermission = file
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName)))
+            toast("اجازه نصب برنامه برای Zshare را فعال کن.")
             return
         }
         try {
-            manager.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
-                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                    hotspotReservation = reservation
-                    val config = reservation.wifiConfiguration
-                    runOnUiThread {
-                        status.text = "هات‌اسپات: ${config?.SSID ?: "تنظیمات Wi-Fi"}"
-                        peerText.text = "رمز: ${config?.preSharedKey ?: "در تنظیمات Wi-Fi ببین"}؛ برای این روش ممکن است IP گیرنده لازم باشد."
-                    }
-                }
-                override fun onFailed(reason: Int) {
-                    runOnUiThread { status.text = "هات‌اسپات روشن نشد: $reason" }
-                }
-            }, null)
-        } catch (e: SecurityException) {
-            status.text = "مجوز هات‌اسپات لازم است: ${e.message}"
+            val uri = FileProvider.getUriForFile(this, packageName + ".fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (e: Exception) { toast("بازکردن نصب‌کننده ناموفق بود: " + e.message) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val file = installAfterPermission
+        if (file != null && (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) {
+            installAfterPermission = null
+            installApk(file)
         }
     }
 
-    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun safeName(value: String): String {
+        val clean = File(value.replace("\\", "/")).name.replace(Regex("[\\u0000-\\u001F]"), "_").take(180)
+        return clean.ifBlank { "shared_file" }
+    }
+
+    private fun uniqueName(folder: File, name: String): String {
+        if (!File(folder, name).exists()) return name
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        var i = 1
+        while (true) {
+            val candidate = if (ext.isBlank()) base + "_" + i else base + "_" + i + "." + ext
+            if (!File(folder, candidate).exists()) return candidate
+            i++
+        }
+    }
+
+    private fun hotspotAction() {
+        if (receiveMode) startHotspot() else {
+            val input = EditText(this).apply { hint = "IP گوشی دریافت‌کننده" }
+            AlertDialog.Builder(this).setTitle("اتصال از طریق هات‌اسپات")
+                .setMessage("به هات‌اسپات گوشی مقصد وصل شو و IP نمایش‌داده‌شده در آن گوشی را وارد کن.")
+                .setView(input).setPositiveButton("ارسال") { _, _ ->
+                    val host = input.text.toString().trim()
+                    if (host.isNotEmpty()) { sending = true; sendFile(host) } else toast("IP وارد نشده است.")
+                }.setNegativeButton("لغو", null).show()
+        }
+    }
+
+    private fun startHotspot() {
+        if (Build.VERSION.SDK_INT < 26) { toast("هات‌اسپات به Android 8 یا جدیدتر نیاز دارد."); return }
+        if (hotspot != null) { toast("هات‌اسپات روشن است."); return }
+        val wifi = getSystemService(Context.WIFI_SERVICE) as WifiManager
+        try {
+            wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    hotspot = reservation
+                    val config = reservation.wifiConfiguration
+                    val ip = localIp()
+                    runOnUiThread {
+                        AlertDialog.Builder(this@MainActivity).setTitle("هات‌اسپات آماده است")
+                            .setMessage("نام: " + (config?.SSID ?: "Wi-Fi") + "\nرمز: " + (config?.preSharedKey ?: "تنظیمات Wi-Fi") + "\nIP: " + ip + "\nگوشی فرستنده را به این شبکه وصل کن.")
+                            .setPositiveButton("باشه", null).show()
+                    }
+                    show("هات‌اسپات آماده؛ منتظر فایل...")
+                }
+                override fun onFailed(reason: Int) { show("هات‌اسپات روشن نشد (" + reason + ").") }
+            }, null)
+        } catch (_: SecurityException) { show("اجازه هات‌اسپات داده نشده است.") }
+    }
+
+    private fun localIp(): String {
+        try {
+            val all = NetworkInterface.getNetworkInterfaces()
+            while (all.hasMoreElements()) {
+                val nic = all.nextElement()
+                if (!nic.isUp || nic.isLoopback) continue
+                val addresses = nic.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    if (address is Inet4Address && !address.isLoopbackAddress) {
+                        val ip = address.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("172.20.")) return ip
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return "IP پیدا نشد"
+    }
+
+    private fun show(message: String) = runOnUiThread { status.text = message }
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    @Deprecated("Legacy permission callback")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == PERMISSION) {
+            if (results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) {
+                when { receiveMode -> startReceiving(); sendMode -> discover() }
+            } else show("برای اتصال بی‌سیم باید مجوز دستگاه‌های نزدیک را بدهی.")
+        }
+    }
 
     override fun onDestroy() {
-        try { p2pReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
-        try { serverSocket?.close() } catch (_: Exception) {}
-        try { hotspotReservation?.close() } catch (_: Exception) {}
-        executor.shutdownNow()
+        try { receiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+        try { server?.close() } catch (_: Exception) {}
+        try { hotspot?.close() } catch (_: Exception) {}
+        handler.removeCallbacksAndMessages(null)
+        pool.shutdownNow()
         super.onDestroy()
     }
 }
