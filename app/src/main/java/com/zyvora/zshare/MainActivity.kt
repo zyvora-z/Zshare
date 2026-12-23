@@ -28,7 +28,9 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.*
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.security.SecureRandom
 import java.util.concurrent.Executors
@@ -58,6 +60,7 @@ class MainActivity : Activity() {
     @Volatile private var sending = false
     private var receiving = false
     private var pendingQr = ""
+    private var pendingAction = ""
 
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         if (result.contents.isNullOrBlank()) showStatus("اسکن QR لغو شد.")
@@ -94,7 +97,21 @@ class MainActivity : Activity() {
         } catch (_: SecurityException) { showStatus("مجوز بلوتوث لازم است."); false }
     }
 
+    private fun hasWifiPermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+            else Manifest.permission.ACCESS_FINE_LOCATION
+        return Build.VERSION.SDK_INT < 23 ||
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestWifiPermission() {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+            else Manifest.permission.ACCESS_FINE_LOCATION
+        ActivityCompat.requestPermissions(this, arrayOf(permission), PERMISSION)
+    }
+
     private fun chooseFile() {
+        pendingAction = "send"
         if (!bluetoothReady()) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -107,6 +124,14 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == BT_REQUEST) {
+            if (resultCode == RESULT_OK) {
+                val action = pendingAction
+                pendingAction = ""
+                if (action == "receive") beginReceive() else if (action == "send") chooseFile()
+            } else showStatus("بلوتوث روشن نشد.")
+            return
+        }
         if (requestCode == PICK && resultCode == RESULT_OK) {
             selectedUri = data?.data ?: return
             selectedName = displayName(selectedUri!!)
@@ -139,10 +164,10 @@ class MainActivity : Activity() {
     }
 
     private fun beginReceive() {
+        pendingAction = "receive"
         if (!bluetoothReady()) return
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), PERMISSION)
+        if (!hasWifiPermission()) {
+            requestWifiPermission()
             return
         }
         receiving = true
@@ -159,8 +184,10 @@ class MainActivity : Activity() {
                     val pass = config?.preSharedKey?.trim('"') ?: ""
                     if (ssid.isBlank()) { showStatus("اندروید نام هات‌اسپات را برنگرداند."); return }
                     token = newToken()
+                    val hotspotIp = findHotspotIp()
+                    if (hotspotIp.isBlank()) { showStatus("IP هات‌اسپات پیدا نشد؛ اتصال QR ممکن نیست."); return }
                     val qr = "zshare://connect?ssid=" + Uri.encode(ssid) +
-                        "&password=" + Uri.encode(pass) + "&ip=192.168.49.1&port=" + PORT +
+                        "&password=" + Uri.encode(pass) + "&ip=" + hotspotIp + "&port=" + PORT +
                         "&token=" + Uri.encode(token)
                     main.post {
                         qrImage.setImageBitmap(createQr(qr))
@@ -173,6 +200,30 @@ class MainActivity : Activity() {
                 override fun onFailed(reason: Int) { showStatus("روشن‌کردن هات‌اسپات ناموفق بود. کد: " + reason) }
             }, main)
         } catch (e: Exception) { showStatus("خطای هات‌اسپات: " + (e.message ?: "نامشخص")) }
+    }
+
+    private fun findHotspotIp(): String {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            val found = mutableListOf<Pair<Int, String>>()
+            while (interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                val addresses = networkInterface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    if (address is Inet4Address && !address.isLoopbackAddress) {
+                        val ip = address.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("172.20.")) {
+                            val iface = networkInterface.name.lowercase()
+                            val priority = if (iface.contains("ap") || iface.contains("wlan")) 0 else 1
+                            found.add(priority to ip)
+                        }
+                    }
+                }
+            }
+            return found.sortedBy { it.first }.firstOrNull()?.second ?: ""
+        } catch (_: Exception) { return "" }
     }
 
     private fun createQr(value: String): android.graphics.Bitmap {
@@ -193,10 +244,9 @@ class MainActivity : Activity() {
             val port = (qr.getQueryParameter("port") ?: PORT.toString()).toInt()
             token = qr.getQueryParameter("token") ?: error("توکن امنیتی موجود نیست.")
             if (Build.VERSION.SDK_INT < 29) { showStatus("اتصال خودکار QR به Android 10 یا جدیدتر نیاز دارد."); return }
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+            if (!hasWifiPermission()) {
                 pendingQr = raw
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), PERMISSION)
+                requestWifiPermission()
                 return
             }
             showStatus("درخواست اتصال به گوشی مقصد...")
@@ -362,11 +412,16 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, results)
         if (requestCode == PERMISSION && results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
             when {
+                pendingAction == "receive" -> { pendingAction = ""; beginReceive() }
+                pendingAction == "send" && selectedUri == null -> { pendingAction = ""; chooseFile() }
                 pendingQr.isNotBlank() -> { val qr = pendingQr; pendingQr = ""; connectFromQr(qr) }
                 receiving -> beginReceive()
                 selectedUri != null -> scanQr()
             }
-        } else if (requestCode == PERMISSION) showStatus("مجوز لازم تأیید نشد.")
+        } else if (requestCode == PERMISSION) {
+            pendingAction = ""
+            showStatus("مجوز لازم تأیید نشد.")
+        }
     }
 
     override fun onDestroy() {
