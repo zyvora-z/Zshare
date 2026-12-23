@@ -45,12 +45,12 @@ jobs:
       - name: Label APK with exact build version
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk "ZYVORA-Share-v0.4.2-${GITHUB_RUN_NUMBER}.apk"
-          printf "Version: 0.4.2\\nRun: %s\\nCommit: %s\\n" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" > BUILD_INFO.txt
+          printf "Version: 0.4.2\nRun: %s\nCommit: %s\n" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" > BUILD_INFO.txt
       - name: Upload uniquely named APK
         uses: actions/upload-artifact@v4
         with:
           name: ZYVORA-Share-v0.4.2-build-${{ github.run_number }}
           path: |
-            ZYVORA-Share-v0.4.2-${GITHUB_RUN_NUMBER}.apk
+            ZYVORA-Share-v0.4.2-*.apk
             BUILD_INFO.txt
           if-no-files-found: error
