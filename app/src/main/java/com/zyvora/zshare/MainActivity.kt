@@ -190,7 +190,8 @@ class MainActivity : Activity() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
                     WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
-                        wifiManager?.requestPeers(channel) { peers ->
+                        val activeChannel = channel ?: return
+                        wifiManager?.requestPeers(activeChannel) { peers ->
                             val devices = peers.deviceList
                             peerText.text = if (devices.isEmpty()) "No Wi-Fi Direct peers found" else
                                 devices.joinToString("\n") { "${it.deviceName} — ${it.status}" }
@@ -211,7 +212,11 @@ class MainActivity : Activity() {
 
     private fun discoverPeers() {
         try {
-            wifiManager?.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+            val activeChannel = channel ?: run {
+                status.text = "Wi-Fi Direct is unavailable"
+                return
+            }
+            wifiManager?.discoverPeers(activeChannel, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() { status.text = "Searching for Wi-Fi Direct devices..." }
                 override fun onFailure(reason: Int) { status.text = "Wi-Fi Direct discovery failed: $reason" }
             })
