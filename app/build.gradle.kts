@@ -11,8 +11,8 @@ android {
         applicationId = "com.zyvora.zshare"
         minSdk = 26
         targetSdk = 32
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 27
+        versionName = "0.2.7"
     }
 
     compileOptions {
