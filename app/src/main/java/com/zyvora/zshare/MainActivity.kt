@@ -194,9 +194,19 @@ class MainActivity : Activity() {
                     WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                         val activeChannel = channel ?: return
                         wifiManager?.requestPeers(activeChannel) { peers ->
-                            val devices = peers.deviceList
+                            val devices = peers.deviceList.toList()
                             peerText.text = if (devices.isEmpty()) "No Wi-Fi Direct peers found" else
-                                devices.joinToString("\n") { "${it.deviceName} — ${it.status}" }
+                                devices.joinToString("\n") { it.deviceName + " — " + it.status }
+                            if (devices.isNotEmpty()) {
+                                val labels = devices.map { it.deviceName + " (" + it.status + ")" }.toTypedArray()
+                                runOnUiThread {
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Select device to connect")
+                                        .setItems(labels) { _, index -> connectToPeer(devices[index]) }
+                                        .setNegativeButton("Cancel", null)
+                                        .show()
+                                }
+                            }
                         }
                     }
                     WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
