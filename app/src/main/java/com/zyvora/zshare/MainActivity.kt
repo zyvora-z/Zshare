@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private var receiver: BroadcastReceiver? = null
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var fileUri: Uri? = null
+    private var selectedApkFile: File? = null
     private var sendMode = false
     private var receiveMode = false
     private var connecting = false
@@ -57,7 +58,7 @@ class MainActivity : Activity() {
         ipInput = findViewById(R.id.ipInput)
         progress = findViewById(R.id.progressBar)
         peersText = findViewById(R.id.peerText)
-        findViewById<Button>(R.id.sendButton).setOnClickListener { chooseFile() }
+        findViewById<Button>(R.id.sendButton).setOnClickListener { showSendOptions() }
         findViewById<Button>(R.id.receiveButton).setOnClickListener { startReceiving() }
         findViewById<Button>(R.id.wifiDirectButton).setOnClickListener {
             if (sendMode) discover() else startReceiving()
@@ -68,6 +69,53 @@ class MainActivity : Activity() {
         askPermission()
     }
 
+    private fun showSendOptions() {
+        AlertDialog.Builder(this).setTitle("چه چیزی ارسال شود؟")
+            .setItems(arrayOf("فایل از حافظه", "برنامه نصب‌شده")) { _, choice ->
+                if (choice == 0) chooseFile() else chooseInstalledApp()
+            }.show()
+    }
+
+    private fun chooseInstalledApp() {
+        pool.execute {
+            try {
+                val apps = packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                    .filter { (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 }
+                    .filter { it.splitSourceDirs.isNullOrEmpty() }
+                    .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+                runOnUiThread {
+                    if (apps.isEmpty()) { toast("برنامه قابل انتقال تک‌فایلی پیدا نشد."); return@runOnUiThread }
+                    val labels = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
+                    AlertDialog.Builder(this).setTitle("انتخاب برنامه")
+                        .setItems(labels) { _, index -> exportInstalledApp(apps[index]) }
+                        .setNegativeButton("لغو", null).show()
+                }
+            } catch (e: Exception) { runOnUiThread { toast("فهرست برنامه‌ها خوانده نشد: " + e.message) } }
+        }
+    }
+
+    private fun exportInstalledApp(app: android.content.pm.ApplicationInfo) {
+        pool.execute {
+            try {
+                val source = File(app.sourceDir)
+                val folder = File(cacheDir, "shared_apks").apply { mkdirs() }
+                val label = app.loadLabel(packageManager).toString().replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "app" }
+                val output = File(folder, label + ".apk")
+                source.inputStream().use { input -> output.outputStream().use { input.copyTo(it) } }
+                runOnUiThread {
+                    selectedApkFile = output
+                    fileUri = null
+                    selected.text = app.loadLabel(packageManager).toString() + " • APK"
+                    progress.progress = 0
+                    sendMode = true
+                    receiveMode = false
+                    connecting = false
+                    sending = false
+                    discover()
+                }
+            } catch (e: Exception) { runOnUiThread { toast("استخراج APK ناموفق بود: " + e.message) } }
+        }
+    }
     private fun chooseFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -83,6 +131,7 @@ class MainActivity : Activity() {
         if (requestCode != PICK || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         fileUri = uri
+        selectedApkFile = null
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         val name = fileName(uri)
         selected.text = name
@@ -258,11 +307,13 @@ class MainActivity : Activity() {
     }
 
     private fun sendFile(host: String) {
-        val uri = fileUri ?: run { sending = false; return }
+        val uri = fileUri
+        val localFile = selectedApkFile
+        if (uri == null && localFile == null) { sending = false; show("اول یک فایل یا برنامه انتخاب کن."); return }
         pool.execute {
             try {
-                val name = fileName(uri)
-                val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                val name = localFile?.name ?: fileName(uri!!)
+                val size = localFile?.length() ?: (contentResolver.openAssetFileDescriptor(uri!!, "r")?.use { it.length } ?: -1L)
                 Socket().use { socket ->
                     socket.tcpNoDelay = true
                     socket.connect(InetSocketAddress(host, PORT), 20000)
@@ -270,7 +321,7 @@ class MainActivity : Activity() {
                         out.writeInt(MAGIC)
                         out.writeUTF(name)
                         out.writeLong(size)
-                        contentResolver.openInputStream(uri)?.use { input ->
+                        (localFile?.inputStream() ?: contentResolver.openInputStream(uri!!))?.use { input ->
                             val buffer = ByteArray(65536)
                             var sent = 0L
                             while (true) {
