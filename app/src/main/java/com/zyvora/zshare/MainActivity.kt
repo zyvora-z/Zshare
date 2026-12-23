@@ -91,17 +91,18 @@ class MainActivity : Activity() {
         } catch (_: SecurityException) { showStatus("مجوز بلوتوث لازم است."); false }
     }
 
-    private fun hasWifiPermission(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
-            else Manifest.permission.ACCESS_FINE_LOCATION
-        return Build.VERSION.SDK_INT < 23 ||
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun wifiPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 33)
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_FINE_LOCATION)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    private fun hasWifiPermission(): Boolean =
+        wifiPermissions().all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
 
     private fun requestWifiPermission() {
-        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
-            else Manifest.permission.ACCESS_FINE_LOCATION
-        ActivityCompat.requestPermissions(this, arrayOf(permission), PERMISSION)
+        ActivityCompat.requestPermissions(this, wifiPermissions(), PERMISSION)
     }
 
     private fun chooseFile() {
@@ -178,9 +179,19 @@ class MainActivity : Activity() {
             wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
                     hotspot = reservation
-                    val config = reservation.wifiConfiguration
-                    val ssid = config?.SSID?.trim('"') ?: ""
-                    val pass = config?.preSharedKey?.trim('"') ?: ""
+                    val (ssid, pass) = try {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            val config = reservation.softApConfiguration
+                            config.ssid to (config.passphrase ?: "")
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val config = reservation.wifiConfiguration
+                            config?.SSID?.trim('"').orEmpty() to config?.preSharedKey?.trim('"').orEmpty()
+                        }
+                    } catch (e: Exception) {
+                        showStatus("خواندن مشخصات هات‌اسپات ناموفق بود: " + (e.message ?: "خطا"))
+                        return
+                    }
                     if (ssid.isBlank()) { showStatus("اندروید نام هات‌اسپات را برنگرداند."); return }
                     token = newToken()
                     val hotspotIp = findHotspotIp()
@@ -196,7 +207,19 @@ class MainActivity : Activity() {
                         showStatus("هات‌اسپات روشن شد؛ منتظر اسکن QR هستم.")
                     }
                 }
-                override fun onFailed(reason: Int) { showStatus("روشن‌کردن هات‌اسپات ناموفق بود. کد: " + reason) }
+                override fun onStopped() {
+                    hotspot = null
+                    showStatus("هات‌اسپات توسط سیستم متوقف شد. دوباره دریافت را بزن.")
+                }
+                override fun onFailed(reason: Int) {
+                    val detail = when (reason) {
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL -> "کانال Wi-Fi در دسترس نیست."
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE -> "هات‌اسپات معمولی یا حالت ناسازگار Wi-Fi فعال است؛ آن را خاموش کن و دوباره تلاش کن."
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED -> "سیاست دستگاه اجازه ساخت هات‌اسپات محلی نمی‌دهد."
+                        else -> "خطای عمومی سیستم Wi-Fi."
+                    }
+                    showStatus("ساخت هات‌اسپات ناموفق بود: " + detail + " (کد " + reason + ")")
+                }
             }, main)
         } catch (e: Exception) { showStatus("خطای هات‌اسپات: " + (e.message ?: "نامشخص")) }
     }
@@ -221,7 +244,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            return found.sortedBy { it.first }.firstOrNull()?.second ?: ""
+            return found.sortedBy { it.first }.firstOrNull()?.second ?: "192.168.49.1"
         } catch (_: Exception) { return "" }
     }
 
